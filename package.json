@@ -1,0 +1,10 @@
+{
+  "name": "backdrop",
+  "version": "0.2.3",
+  "private": true,
+  "description": "Different walls for every display.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}
