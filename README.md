@@ -45,6 +45,21 @@ omarchy-shell -q background assignments
 
 Assignments are stored in `~/.config/omarchy/backdrop/assignments.json`.
 
+## Remove
+
+```bash
+omarchy plugin remove xiyeming.backdrop-video
+omarchy plugin enable omarchy.background
+omarchy restart shell
+```
+
+## External dependencies
+
+- `qt6-multimedia` + `qt6-multimedia-ffmpeg` (installed by default on Omarchy) —
+  video wallpaper playback
+- `gtk4` + `python-gobject` (installed by default) — the out-of-process file
+  picker (`/usr/bin/python3`)
+
 ## Notes
 
 - Video playback uses the ffmpeg backend of Qt6 Multimedia
