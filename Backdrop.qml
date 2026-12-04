@@ -128,6 +128,29 @@ Item {
     onExited: stateFile.reload()
   }
 
+  // 安装即用：启动时检测官方背景插件，若启用则自动禁用，避免双重渲染。
+  // （移除本插件后手动恢复：omarchy plugin enable omarchy.background）
+  Timer {
+    id: officialBackgroundGuard
+    interval: 2000
+    running: true
+    repeat: false
+    onTriggered: officialCheck.running = true
+  }
+
+  Process {
+    id: officialCheck
+    command: ["bash", "-c", 'omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print "on"}\'']
+    stdout: StdioCollector {
+      onStreamFinished: if (text.trim() == "on") officialDisable.running = true
+    }
+  }
+
+  Process {
+    id: officialDisable
+    command: ["omarchy-shell", "-q", "shell", "setPluginEnabled", "omarchy.background", "false"]
+  }
+
   FileView {
     id: stateFile
     path: root.statePath
