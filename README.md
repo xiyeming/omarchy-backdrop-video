@@ -1,86 +1,60 @@
-# Backdrop
+# Backdrop Video
 
-**Different walls for every display.**
+**Different walls for every display — now with video wallpapers.**
 
-Backdrop is a multi-display wallpaper service for the Omarchy Quattro shell. It replaces Omarchy's stock background renderer while preserving the standard `background` IPC target and global wallpaper fallback.
+Fork of [lgse/backdrop](https://github.com/lgse/backdrop) (MIT) for the
+Omarchy Quattro shell, adding video wallpaper support and compatibility
+fixes for Omarchy 4.6 / Quickshell 0.3.2.
 
-![Backdrop panel showing wallpaper controls for three displays](preview.png)
+## Differences from upstream
 
-## Current features
-
-- Manage every connected display from an Omarchy bar widget.
-- Assign a different image to each connected display.
-- Browse backgrounds from every installed stock and user theme.
-- Pick custom image files outside the Omarchy theme library.
-- Assign solid colors using presets, custom hex values, or an on-screen color picker.
-- Use any of the 382 uiGradients presets with a custom angle.
-- Remember displays by manufacturer, model, and serial number when available.
-- Fall back to the connector name and Omarchy's current global background.
-- React to monitor hotplug through `Quickshell.screens`.
+- **Video wallpapers**: assign `.mp4` / `.mkv` / `.mov` / `.webm` / `.m4v` / `.avi`
+  per display. Rendered with QtMultimedia (`MediaPlayer` + `VideoOutput`),
+  looped, muted, aspect-crop fill. The file picker accepts video formats.
+- **Quickshell 0.3.2 compatibility**: removed `ScreenMoveRemap` (type not
+  available in this Quickshell version).
+- **GTK file picker fix**: launches `/usr/bin/python3` explicitly so a
+  GTK-less Python (e.g. mise/asdf shims) earlier in `PATH` can't break the
+  File dialog.
+- **Omarchy 4.6 shell API**: added the `setBackground(path, withIntro)`
+  shim expected by `BackgroundSwitch`, so `omarchy theme bg set` and theme
+  switches keep working for unassigned displays.
 
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/lgse/backdrop.git --enable
+omarchy plugin add <this-repo-url> --enable
+omarchy plugin disable omarchy.background
+omarchy restart shell
 ```
-
-Plugins run as unsandboxed code inside `omarchy-shell`. Review third-party plugin code before enabling it.
 
 ## Use
 
-Click the **Backdrop** icon in the Omarchy bar. Its panel lists every connected display with five actions:
+Click the **Backdrop** icon in the Omarchy bar. Each connected display gets
+five actions: **Themes**, **File** (images *and* videos), **Solid color**,
+**Gradient**, **Reset**.
 
-- **Themes** browses backgrounds from all installed Omarchy themes.
-- **File** opens an isolated native GTK file picker with filesystem navigation and image previews.
-- **Solid color** offers presets, custom hex colors, and a screen picker powered by `hyprpicker`.
-- **Gradient** provides an in-panel, scrollable gallery of all 382 uiGradients, common angle presets, and a custom-angle fallback.
-- **Reset** returns that display to Omarchy's global background.
-
-Assignments are stored in:
-
-```text
-~/.config/omarchy/backdrop/assignments.json
-```
-
-The plugin never modifies files under `/usr/share/omarchy`.
-
-## IPC
-
-Backdrop retains Omarchy's `background` IPC target and adds these methods:
+IPC:
 
 ```bash
-omarchy-shell -q background setForScreen DP-3 /path/to/wallpaper.png
+omarchy-shell -q background setForScreen DP-1 /path/to/wallpaper.mp4
 omarchy-shell -q background setColorForScreen DP-4 '#111318'
-omarchy-shell -q background clearForScreen DP-3
+omarchy-shell -q background clearForScreen DP-1
 omarchy-shell -q background assignments
 ```
 
-A serial-backed key shown by `assignments` is preferred over a connector such as `DP-3` because connector names may change.
+Assignments are stored in `~/.config/omarchy/backdrop/assignments.json`.
 
-## Compatibility behavior
+## Notes
 
-- `omarchy theme bg set` changes the fallback used by displays without an explicit assignment.
-- Theme changes preserve explicit per-display assignments.
-- The lock screen continues to use Omarchy's global current background.
-- Disabling or removing Backdrop restores the stock `omarchy.background` service.
-
-## Roadmap
-
-- A spatial display-map editor.
-- Group wallpaper results by theme.
-- Optional hyprmoncfg profile and hotplug integration.
-- Profile-specific wallpaper sets.
-- Animated background transitions.
-
-## Development
-
-Requirements: Node.js and an installed Omarchy system for QML integration testing.
-
-```bash
-npm test
-omarchy plugin validate .
-```
+- Video playback uses the ffmpeg backend of Qt6 Multimedia
+  (`qt6-multimedia-ffmpeg`, installed by default on Omarchy).
+- The lock screen keeps using Omarchy's global current background.
+- Disabling this plugin restores the stock `omarchy.background` service
+  (re-enable it with `omarchy plugin enable omarchy.background`).
 
 ## License
 
-[MIT](LICENSE). Gradient names and colors are sourced from the MIT-licensed [uiGradients](https://uigradients.com/) project; see [third-party notices](THIRD_PARTY_NOTICES.md).
+MIT. Based on [lgse/backdrop](https://github.com/lgse/backdrop)
+(© Pierre Berube, MIT), which is based on Omarchy's `omarchy.background`
+plugin (© David Heinemeier Hansson, MIT). See LICENSE.
