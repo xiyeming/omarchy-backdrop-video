@@ -150,9 +150,12 @@ BarWidget {
               font.family: root.bar.fontFamily
               font.pixelSize: Style.font.caption
               color: Color.foreground
-              text: root.backdropService && root.backdropService.stockActive
-                ? "The stock background is drawing over your assignments. Take over to disable it (your previous settings are recorded)."
-                : "Backdrop Video has taken over the stock background."
+              text: !root.backdropService ? ""
+                : root.backdropService.stockActive && root.backdropService.takeoverDone
+                ? "An update re-enabled the stock background. Take over again, or restore your recorded original settings."
+                : root.backdropService.stockActive
+                ? "The stock background is drawing over your assignments. Take over to disable it (your previous settings are recorded and restorable)."
+                : "Backdrop Video has taken over the stock background. Restore anytime to get back your recorded original settings."
             }
 
             ActionButton {
@@ -164,8 +167,7 @@ BarWidget {
             }
 
             ActionButton {
-              visible: root.backdropService && !root.backdropService.stockActive
-                && root.backdropService.takeoverDone
+              visible: root.backdropService && root.backdropService.takeoverDone
               width: parent.width
               label: "Restore Stock Backgrounds"
               fontFamily: root.bar.fontFamily

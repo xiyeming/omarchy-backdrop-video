@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "xiyeming.backdrop-video",
   "name": "Backdrop Video",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "xiyeming (fork of lgse/backdrop)",
   "license": "MIT",
   "description": "Different walls for every display, with video wallpaper support (mp4/mkv/mov/webm).",
