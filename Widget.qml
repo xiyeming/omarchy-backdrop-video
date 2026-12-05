@@ -7,9 +7,9 @@ import "Model.js" as Model
 
 BarWidget {
   id: root
-  moduleName: "lgse.backdrop"
+  moduleName: "xiyeming.backdrop-video"
 
-  readonly property var backdropService: bar?.shell?.serviceFor("lgse.backdrop")
+  readonly property var backdropService: bar?.shell?.serviceFor("xiyeming.backdrop-video")
   readonly property var hostWindow: root.QsWindow ? root.QsWindow.window : null
   readonly property string hostScreenName: hostWindow && hostWindow.screen
     ? String(hostWindow.screen.name || "") : ""
@@ -119,6 +119,59 @@ BarWidget {
           color: Util.alpha(Color.foreground, 0.65)
           font.family: root.bar.fontFamily
           font.pixelSize: Style.font.caption
+        }
+      }
+
+      // Stock-background takeover: explicit, one click, state-preserving.
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        visible: root.backdropService
+          && (root.backdropService.stockActive || root.backdropService.takeoverDone)
+
+        Rectangle {
+          width: parent.width
+          radius: Style.cornerRadius
+          color: Util.alpha(root.backdropService && root.backdropService.stockActive
+            ? Color.urgent : Color.accent, 0.10)
+          border.width: 1
+          border.color: Util.alpha(root.backdropService && root.backdropService.stockActive
+            ? Color.urgent : Color.accent, 0.35)
+
+          Column {
+            x: Style.space(9)
+            y: Style.space(9)
+            width: parent.width - Style.space(18)
+            spacing: Style.space(6)
+
+            Text {
+              width: parent.width
+              wrapMode: Text.WordWrap
+              font.family: root.bar.fontFamily
+              font.pixelSize: Style.font.caption
+              color: Color.foreground
+              text: root.backdropService && root.backdropService.stockActive
+                ? "The stock background is drawing over your assignments. Take over to disable it (your previous settings are recorded)."
+                : "Backdrop Video has taken over the stock background."
+            }
+
+            ActionButton {
+              visible: root.backdropService && root.backdropService.stockActive
+              width: parent.width
+              label: "Take Over Stock Backgrounds"
+              fontFamily: root.bar.fontFamily
+              onActivated: if (root.backdropService) root.backdropService.takeoverStock()
+            }
+
+            ActionButton {
+              visible: root.backdropService && !root.backdropService.stockActive
+                && root.backdropService.takeoverDone
+              width: parent.width
+              label: "Restore Stock Backgrounds"
+              fontFamily: root.bar.fontFamily
+              onActivated: if (root.backdropService) root.backdropService.restoreStock()
+            }
+          }
         }
       }
 

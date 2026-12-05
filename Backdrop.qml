@@ -128,29 +128,67 @@ Item {
     onExited: stateFile.reload()
   }
 
-  // 安装即用：启动时检测官方背景链路（shell 插件 + owe 引擎服务），
-  // 若在运行则自动禁用，避免官方图层压在分屏壁纸上。
-  // （移除本插件后手动恢复：
-  //    omarchy plugin enable omarchy.background && systemctl --user enable --now owed.service）
+  // 官方背景接管：显式、可还原（市场审核要求）。
+  // 接管（takeoverStock）记录先前的两个开关状态后停用它们；
+  // 恢复（restoreStock）按记录精确还原，供卸载/放弃时使用。
+  readonly property string takeoverPath: stateDirectory + "/takeover.json"
+  property var takeoverState: ({ done: false, omarchyBackground: false, owed: false })
+  readonly property bool takeoverDone: takeoverState && takeoverState.done === true
+  property bool stockActive: false
+
+  FileView {
+    id: takeoverFile
+    path: root.takeoverPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      try { root.takeoverState = JSON.parse(takeoverFile.text()) }
+      catch (e) { root.takeoverState = { done: false } }
+    }
+    onLoadFailed: root.takeoverState = { done: false }
+    onFileChanged: reload()
+  }
+
   Timer {
-    id: officialBackgroundGuard
-    interval: 2000
+    id: stockWatch
+    interval: 30000
     running: true
-    repeat: false
-    onTriggered: officialCheck.running = true
+    repeat: true
+    onTriggered: root.refreshStockState()
+  }
+
+  Component.onCompleted: root.refreshStockState()
+
+  function refreshStockState() {
+    stockCheck.running = true
+  }
+
+  function takeoverStock() {
+    takeoverRunner.running = true
+  }
+
+  function restoreStock() {
+    restoreRunner.running = true
   }
 
   Process {
-    id: officialCheck
-    command: ["bash", "-c", 'omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print "on"}\'; systemctl --user is-enabled owed.service 2>/dev/null | grep -q enabled && echo on']
+    id: stockCheck
+    command: ["bash", "-c", 'on=""; omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print "x"}\' | grep -q x && on=x; systemctl --user is-active owed.service 2>/dev/null | grep -qx active && on=x; echo "$on"']
     stdout: StdioCollector {
-      onStreamFinished: if (text.trim() != "") officialDisable.running = true
+      onStreamFinished: root.stockActive = String(text || "").trim() != ""
     }
   }
 
   Process {
-    id: officialDisable
-    command: ["bash", "-c", 'systemctl --user disable --now owed.service 2>/dev/null; omarchy-shell -q shell setPluginEnabled omarchy.background false']
+    id: takeoverRunner
+    command: ["bash", "-c", 'set -e\n      mkdir -p "$HOME/.config/omarchy/backdrop"\n      f="$HOME/.config/omarchy/backdrop/takeover.json"\n      ob=false; ow=false\n      omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && ob=true\n      systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled && ow=true\n      systemctl --user is-active owed.service 2>/dev/null | grep -qx active && ow=true\n      printf \'{"done": true, "takenAt": %s, "omarchyBackground": %s, "owed": %s}\n\' "$(date +%s)" "$ob" "$ow" > "$f"\n      omarchy-shell -q shell setPluginEnabled omarchy.background false\n      systemctl --user disable --now owed.service 2>/dev/null\n      echo ok']
+    onExited: root.refreshStockState()
+  }
+
+  Process {
+    id: restoreRunner
+    command: ["bash", "-c", 'f="$HOME/.config/omarchy/backdrop/takeover.json"\n      [ -f "$f" ] || exit 0\n      grep -q \'"omarchyBackground": *true\' "$f" && omarchy-shell -q shell setPluginEnabled omarchy.background true\n      grep -q \'"owed": *true\' "$f" && systemctl --user enable --now owed.service\n      rm -f "$f"\n      echo ok']
+    onExited: root.refreshStockState()
   }
 
   FileView {
@@ -293,6 +331,21 @@ Item {
 
     function layout(): string {
       return JSON.stringify(root.monitorLayout)
+    }
+
+    // 显式接管 / 还原官方背景（记录并还原用户先前的开关状态）
+    function takeover(): string {
+      root.takeoverStock()
+      return "ok"
+    }
+
+    function restoreStockBackground(): string {
+      root.restoreStock()
+      return "ok"
+    }
+
+    function stockState(): string {
+      return JSON.stringify({ stockActive: root.stockActive, takeoverDone: root.takeoverDone })
     }
   }
 
