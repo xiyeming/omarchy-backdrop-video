@@ -43,7 +43,8 @@ omarchy plugin add https://github.com/xiyeming/omarchy-backdrop-video --enable
 omarchy restart shell
 ```
 
-就这两步 —— 插件会自动接管背景，官方 `omarchy.background` 服务已被自动禁用。
+就这两步 —— 插件会自动接管背景：官方 `omarchy.background` shell 插件
+和 `owed.service` 壁纸引擎守护进程都会被自动禁用。
 
 ## 使用
 
@@ -85,12 +86,17 @@ omarchy theme bg set ~/Pictures/whatever.png
 - 分配按连接器名（`DP-1`、`HDMI-A-1`）记录，存于
   `~/.config/omarchy/backdrop/assignments.json`。
 - 锁屏继续使用 Omarchy 的全局当前背景。
+- 加载时一个小守卫会自动禁用两个官方背景提供方 —— `omarchy.background`
+  shell 插件和 `owed.service` 守护进程
+  （`systemctl --user disable --now owed.service`），它们就不会压在
+  你的分屏壁纸上。
 
 ## 卸载
 
 ```bash
 omarchy plugin remove xiyeming.backdrop-video
 omarchy plugin enable omarchy.background
+systemctl --user enable --now owed.service
 omarchy restart shell
 ```
 
@@ -98,8 +104,8 @@ omarchy restart shell
 
 - **视频黑屏** —— 编解码需要 ffmpeg 后端；Omarchy 开箱支持
   mp4/mkv/webm 中的 H.264/H.265/VP9。
-- **更新后两块屏又变成同一张图** —— 更新把官方背景插件重新启用了；
-  重启 shell（`omarchy restart shell`），插件的守卫会再次自动禁用它。
+- **更新后两块屏又变成同一张图** —— 更新把官方背景提供方重新启用了；
+  重启 shell（`omarchy restart shell`），插件的守卫会再次自动禁用它们。
 - **文件选择器不弹出** —— 确认已安装 `python-gobject`、`gtk4`，且
   `/usr/bin/python3` 能导入 `gi`。
 

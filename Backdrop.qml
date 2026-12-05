@@ -128,8 +128,10 @@ Item {
     onExited: stateFile.reload()
   }
 
-  // 安装即用：启动时检测官方背景插件，若启用则自动禁用，避免双重渲染。
-  // （移除本插件后手动恢复：omarchy plugin enable omarchy.background）
+  // 安装即用：启动时检测官方背景链路（shell 插件 + owe 引擎服务），
+  // 若在运行则自动禁用，避免官方图层压在分屏壁纸上。
+  // （移除本插件后手动恢复：
+  //    omarchy plugin enable omarchy.background && systemctl --user enable --now owed.service）
   Timer {
     id: officialBackgroundGuard
     interval: 2000
@@ -140,15 +142,15 @@ Item {
 
   Process {
     id: officialCheck
-    command: ["bash", "-c", 'omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print "on"}\'']
+    command: ["bash", "-c", 'omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print "on"}\'; systemctl --user is-enabled owed.service 2>/dev/null | grep -q enabled && echo on']
     stdout: StdioCollector {
-      onStreamFinished: if (text.trim() == "on") officialDisable.running = true
+      onStreamFinished: if (text.trim() != "") officialDisable.running = true
     }
   }
 
   Process {
     id: officialDisable
-    command: ["omarchy-shell", "-q", "shell", "setPluginEnabled", "omarchy.background", "false"]
+    command: ["bash", "-c", 'systemctl --user disable --now owed.service 2>/dev/null; omarchy-shell -q shell setPluginEnabled omarchy.background false']
   }
 
   FileView {

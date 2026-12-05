@@ -47,8 +47,9 @@ omarchy plugin add https://github.com/xiyeming/omarchy-backdrop-video --enable
 omarchy restart shell
 ```
 
-That's it — the plugin takes over the background automatically. The stock
-`omarchy.background` service is disabled for you.
+That's it — the plugin takes over the background automatically. Both the
+stock `omarchy.background` shell plugin **and** the `owed.service`
+wallpaper-engine daemon are disabled for you.
 
 ## Usage
 
@@ -92,12 +93,17 @@ omarchy theme bg set ~/Pictures/whatever.png
 - Assignments are keyed by connector name (`DP-1`, `HDMI-A-1`) and stored
   in `~/.config/omarchy/backdrop/assignments.json`.
 - The lock screen keeps using Omarchy's global current background.
+- On load, a small guard disables the two stock background providers —
+  the `omarchy.background` shell plugin and the `owed.service` daemon
+  (`systemctl --user disable --now owed.service`) — so they never draw
+  over your assignments.
 
 ## Remove
 
 ```bash
 omarchy plugin remove xiyeming.backdrop-video
 omarchy plugin enable omarchy.background
+systemctl --user enable --now owed.service
 omarchy restart shell
 ```
 
@@ -105,9 +111,9 @@ omarchy restart shell
 
 - **Video shows black** — the file's codec needs the ffmpeg backend;
   H.264/H.265/VP9 in mp4/mkv/webm work out of the box on Omarchy.
-- **Both screens show the same image again after an update** — the stock
-  background was re-enabled by the update; restart the shell
-  (`omarchy restart shell`) and the plugin's guard disables it again.
+- **Both screens show the same image again after an update** — an update
+  re-enabled the stock background providers; restart the shell
+  (`omarchy restart shell`) and the plugin's guard disables them again.
 - **File dialog does not open** — make sure `python-gobject` and `gtk4`
   are installed and `/usr/bin/python3` can import `gi`.
 
