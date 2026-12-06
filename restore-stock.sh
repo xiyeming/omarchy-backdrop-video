@@ -4,6 +4,10 @@
 # 三个状态独立还原；全部验证通过才删除快照，失败则保留以便重试。
 set -u
 
+# 与 takeoverRunner 共享的跨进程互斥锁：覆盖还原的状态变更/验证/快照删除全程
+exec 9>"$HOME/.config/omarchy/backdrop/lock"
+flock -w 60 9 || { echo "restore-locked"; exit 1; }
+
 f="$HOME/.config/omarchy/backdrop/takeover.json"
 [ -f "$f" ] || exit 0
 fail=0; unknown=0

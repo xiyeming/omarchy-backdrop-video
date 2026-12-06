@@ -203,20 +203,11 @@ Item {
     // 只在快照不存在时记录原始状态；已有快照时保留原始记录，仅再次停用。
     // 插件开关采用双保险：直接改 shell.json（可靠）+ IPC 尽力实时应用（偶发挂起时兜底）。
     command: ["bash", "-c", 'set -e
-      set_ob_plugin() {
-        local want="$1" wantstate st i
-        [ "$want" = enable ] && wantstate=enabled || wantstate=disabled
-        for i in 1 2 3; do
-          timeout 5 omarchy-shell -q shell setPluginEnabled omarchy.background "$want" 2>/dev/null || true
-          sleep 1
-          st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\')
-          [ "$st" = "$wantstate" ] && break
-        done
-        # shell 异步回写 shell.json 可能覆盖外部修改，最后再落盘一次期望状态
-        python3 -c \'import json,sys,os; p=os.path.expanduser("~/.config/omarchy/shell.json"); d=json.load(open(p)); dp=d.setdefault("disabledPlugins",[]); dp[:] = [x for x in dp if x!="omarchy.background"] if sys.argv[1]=="enable" else (dp+["omarchy.background"] if "omarchy.background" not in dp else dp); json.dump(d,open(p,"w"),indent=2,ensure_ascii=False)\' "$want"
-      }
       f="$HOME/.config/omarchy/backdrop/takeover.json"
       mkdir -p "$HOME/.config/omarchy/backdrop"
+      # 跨进程互斥：与 restore-stock.sh 共享同一把锁，覆盖状态变更/验证/快照全程
+      exec 9>"$HOME/.config/omarchy/backdrop/lock"
+      flock -w 30 9 || { echo "takeover-locked"; exit 1; }
       if [ ! -f "$f" ]; then
         plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }
         ob=false; obknown=false
@@ -229,9 +220,19 @@ Item {
         case "$sa" in active) owact=true ;; inactive) owact=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac
         printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"
       fi
-      set_ob_plugin disable
-      omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled || { echo "takeover-incomplete"; exit 1; }
-      systemctl --user disable --now owed.service 2>/dev/null
+      # 走 shell 受保护的配置更新（IPC），不做 shell.json 原地改写
+      omarchy-shell -q shell setPluginEnabled omarchy.background false
+      sleep 1
+      st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\')
+      [ "$st" = disabled ] || { sleep 2; st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\'); }
+      # 失败时保留恢复记录（快照），可重试
+      [ "$st" = disabled ] || { echo "takeover-incomplete"; exit 1; }
+      # 确保本插件自身处于启用状态（还原流程会禁用本插件）
+      omarchy-shell -q shell setPluginEnabled "xiyeming.backdrop-video" true
+      # 官方插件 live 禁用后其图层壳可能残留，延迟重启 shell 清理（脱离进程，不打断本脚本）
+      if [ "$ob" = true ]; then
+        setsid bash -c \'sleep 2; omarchy restart shell\' >/dev/null 2>&1 &
+      fi
       echo ok']
     onExited: {
       maintenanceBusy = false
