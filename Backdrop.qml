@@ -30,6 +30,11 @@ Item {
     var url = String(Qt.resolvedUrl("restore-stock.sh"))
     return url.indexOf("file://") === 0 ? decodeURIComponent(url.substring(7)) : decodeURIComponent(url)
   }
+
+  function validateScriptPath() {
+    var url = String(Qt.resolvedUrl("validate-snapshot.py"))
+    return url.indexOf("file://") === 0 ? decodeURIComponent(url.substring(7)) : decodeURIComponent(url)
+  }
   property string pickerScreenKey: ""
   property string filePickerScreenKey: ""
   property string colorPickerScreenKey: ""
@@ -208,23 +213,14 @@ Item {
       exec 9>"$HOME/.config/omarchy/backdrop/lock"
       flock -w 30 9 || { echo "takeover-locked"; exit 1; }
       ob=false; obknown=false; owen=false; owact=false
-      # ---- 既有快照校验（三态）：可信 v2 / v1 遗留 / 不可信 ----
-      snap_state="absent"
+      # ---- 既有快照校验（布尔严格校验）：可信 v2 / v1 遗留 / 不可信 ----
+      # v1 遗留记录的 owed 状态不可恢复 → 拒绝新接管并原样保留记录
       if [ -f "$f" ]; then
-        snap_state=$(python3 -c \'import json,sys
-        try:
-            d=json.load(open(sys.argv[1]))
-        except Exception:
-            sys.exit(3)
-        if d.get("done") is not True:
-            sys.exit(3)
-        if d.get("schema")==2 and all(d.get(k) in (True,False) for k in ("omarchyBackgroundEnabled","owedEnabled","owedActive")):
-            sys.exit(0)
-        if "omarchyBackground" in d or "owed" in d:
-            sys.exit(10)
-        sys.exit(3)\' "$f" 2>/dev/null); rc=$?
+        ' + 'python3 "' + root.validateScriptPath() + '" "$f" 2>/dev/null' + '
+        rc=$?
         case "$rc" in
-          0|10) : ;;
+          0) : ;;
+          10) echo "takeover-refused-legacy-recovery-record"; exit 1 ;;
           *) echo "takeover-untrusted-snapshot"; exit 1 ;;
         esac
       fi
