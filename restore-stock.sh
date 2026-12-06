@@ -24,11 +24,11 @@ owen=$(flag_of owedEnabled)
 owact=$(flag_of owedActive)
 
 if [ "$ob" = true ]; then
-  omarchy-shell -q shell setPluginEnabled omarchy.background true
+  omarchy-shell -q shell setPluginEnabled omarchy.background true || true
   sleep 1
   omarchy plugin list 2>/dev/null | awk '$1=="omarchy.background" && $2=="enabled" {print 1}' | grep -q 1 || fail=1
 elif [ "$ob" = false ]; then
-  omarchy-shell -q shell setPluginEnabled omarchy.background false
+  omarchy-shell -q shell setPluginEnabled omarchy.background false || true
   sleep 1
   omarchy plugin list 2>/dev/null | awk '$1=="omarchy.background" && $2=="enabled" {print 1}' | grep -q 1 && fail=1
 else
