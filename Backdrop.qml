@@ -25,6 +25,11 @@ Item {
   function isVideoPath(path) {
     return /\.(mp4|mkv|mov|webm|m4v|avi)$/i.test(String(path || ""))
   }
+
+  function restoreScriptPath() {
+    var url = String(Qt.resolvedUrl("restore-stock.sh"))
+    return url.indexOf("file://") === 0 ? decodeURIComponent(url.substring(7)) : decodeURIComponent(url)
+  }
   property string pickerScreenKey: ""
   property string filePickerScreenKey: ""
   property string colorPickerScreenKey: ""
@@ -195,8 +200,39 @@ Item {
 
   Process {
     id: takeoverRunner
-    // 只在快照不存在时记录原始状态；已有快照时保留原始记录，仅再次停用
-    command: ["bash", "-c", 'set -e\n      f="$HOME/.config/omarchy/backdrop/takeover.json"\n      mkdir -p "$HOME/.config/omarchy/backdrop"\n      if [ ! -f "$f" ]; then\n        # 逐项查询；任何查询失败记为 unknown，中止且不碰服务\n        plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }\n        ob=false; obknown=false\n        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { ob=true; obknown=true; }\n        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled && { ob=false; obknown=true; }\n        [ "$obknown" = true ] || { echo "takeover-unknown-state"; exit 1; }\n        owen=false\n        se=$(systemctl --user is-enabled owed.service 2>/dev/null)\n        case "$se" in enabled) owen=true ;; disabled) owen=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac\n        owact=false\n        sa=$(systemctl --user is-active owed.service 2>/dev/null)\n        case "$sa" in active) owact=true ;; inactive) owact=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac\n        printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"\n      fi\n      disable_plugin() {\n        omarchy-shell -q shell setPluginEnabled omarchy.background false\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background false; }\n        return 0\n      }\n      disable_plugin\n      systemctl --user disable --now owed.service 2>/dev/null\n      echo ok']
+    // 只在快照不存在时记录原始状态；已有快照时保留原始记录，仅再次停用。
+    // 插件开关采用双保险：直接改 shell.json（可靠）+ IPC 尽力实时应用（偶发挂起时兜底）。
+    command: ["bash", "-c", 'set -e
+      set_ob_plugin() {
+        local want="$1" wantstate st i
+        [ "$want" = enable ] && wantstate=enabled || wantstate=disabled
+        for i in 1 2 3; do
+          timeout 5 omarchy-shell -q shell setPluginEnabled omarchy.background "$want" 2>/dev/null || true
+          sleep 1
+          st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\')
+          [ "$st" = "$wantstate" ] && break
+        done
+        # shell 异步回写 shell.json 可能覆盖外部修改，最后再落盘一次期望状态
+        python3 -c \'import json,sys,os; p=os.path.expanduser("~/.config/omarchy/shell.json"); d=json.load(open(p)); dp=d.setdefault("disabledPlugins",[]); dp[:] = [x for x in dp if x!="omarchy.background"] if sys.argv[1]=="enable" else (dp+["omarchy.background"] if "omarchy.background" not in dp else dp); json.dump(d,open(p,"w"),indent=2,ensure_ascii=False)\' "$want"
+      }
+      f="$HOME/.config/omarchy/backdrop/takeover.json"
+      mkdir -p "$HOME/.config/omarchy/backdrop"
+      if [ ! -f "$f" ]; then
+        plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }
+        ob=false; obknown=false
+        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { ob=true; obknown=true; }
+        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled && { ob=false; obknown=true; }
+        [ "$obknown" = true ] || { echo "takeover-unknown-state"; exit 1; }
+        se=$(systemctl --user is-enabled owed.service 2>/dev/null)
+        case "$se" in enabled) owen=true ;; disabled) owen=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac
+        sa=$(systemctl --user is-active owed.service 2>/dev/null)
+        case "$sa" in active) owact=true ;; inactive) owact=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac
+        printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"
+      fi
+      set_ob_plugin disable
+      omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled || { echo "takeover-incomplete"; exit 1; }
+      systemctl --user disable --now owed.service 2>/dev/null
+      echo ok']
     onExited: {
       maintenanceBusy = false
       refreshStockState()
@@ -206,11 +242,18 @@ Item {
   Process {
     id: restoreRunner
     // 三个状态独立还原；全部验证通过才删除快照，失败则保留以便重试
-    command: ["bash", "-c", 'f="$HOME/.config/omarchy/backdrop/takeover.json"\n      [ -f "$f" ] || exit 0\n      fail=0; unknown=0\n      ob=$(grep -o \'"omarchyBackgroundEnabled": *true\' "$f" | head -1); [ -n "$ob" ] && ob=true || { grep -q \'"omarchyBackgroundEnabled": *false\' "$f" && ob=false || ob=unknown; }\n      owen=$(grep -o \'"owedEnabled": *true\' "$f" | head -1); [ -n "$owen" ] && owen=true || { grep -q \'"owedEnabled": *false\' "$f" && owen=false || owen=unknown; }\n      owact=$(grep -o \'"owedActive": *true\' "$f" | head -1); [ -n "$owact" ] && owact=true || { grep -q \'"owedActive": *false\' "$f" && owact=false || owact=unknown; }\n      if [ "$ob" = true ]; then\n        omarchy-shell -q shell setPluginEnabled omarchy.background true\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled || { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background true; }\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 || fail=1\n      elif [ "$ob" = false ]; then\n        omarchy-shell -q shell setPluginEnabled omarchy.background false\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background false; }\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      if [ "$owen" = true ]; then\n        systemctl --user enable owed.service || fail=1\n      elif [ "$owen" = false ]; then\n        systemctl --user disable owed.service || fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      if [ "$owact" = true ]; then\n        systemctl --user start owed.service || fail=1\n      elif [ "$owact" = false ]; then\n        systemctl --user stop owed.service || fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      vf=0\n      if [ "$ob" = true ]; then\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 || vf=1\n      elif [ "$ob" = false ]; then\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && vf=1\n      fi\n      if [ "$owen" = true ]; then\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled || vf=1\n      elif [ "$owen" = false ]; then\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled && vf=1\n      fi\n      if [ "$owact" = true ]; then\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active || vf=1\n      elif [ "$owact" = false ]; then\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active && vf=1\n      fi\n      if [ "$fail" != 0 ] || [ "$vf" != 0 ]; then echo "restore-incomplete"; exit 1; fi\n      if [ "$unknown" != 0 ]; then echo "restore-partial-unknown"; exit 0; fi\n      rm -f "$f"; echo ok']
+    // 还原 = 先卸载本插件（释放 background IPC，官方才能挂载），
+    // 再由脱离进程 restore-stock.sh 按快照独立还原三个状态；验证通过才删快照。
+    command: ["bash", "-c",
+      'setsid bash "' + root.restoreScriptPath() + '" >/dev/null 2>&1 &\n' +
+      'omarchy-shell -q shell setPluginEnabled "xiyeming.backdrop-video" false\n' +
+      'echo ok']
     onExited: {
       maintenanceBusy = false
       refreshStockState()
     }
+
+
   }
 
   FileView {
@@ -367,7 +410,7 @@ Item {
     }
 
     function stockState(): string {
-      return JSON.stringify({ stockActive: root.stockActive, takeoverDone: root.takeoverDone })
+      return JSON.stringify({ stockActive: root.stockActive, takeoverDone: root.takeoverDone, maintenanceBusy: root.maintenanceBusy })
     }
   }
 
