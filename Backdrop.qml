@@ -205,32 +205,47 @@ Item {
     command: ["bash", "-c", 'set -u
       f="$HOME/.config/omarchy/backdrop/takeover.json"
       mkdir -p "$HOME/.config/omarchy/backdrop"
-      # 跨进程互斥：与 restore-stock.sh 共享同一把锁，覆盖状态变更/验证/快照全程
       exec 9>"$HOME/.config/omarchy/backdrop/lock"
       flock -w 30 9 || { echo "takeover-locked"; exit 1; }
-      # 既有快照校验：无效则作废重写（防止中断留下的半个 JSON 被重试接受）
+      ob=false; obknown=false; owen=false; owact=false
+      # ---- 既有快照校验（三态）：可信 v2 / v1 遗留 / 不可信 ----
+      snap_state="absent"
       if [ -f "$f" ]; then
-        python3 -c \'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("done") is True and d.get("schema")==2 else 1)\' "$f" 2>/dev/null || rm -f "$f"
+        snap_state=$(python3 -c \'import json,sys
+        try:
+            d=json.load(open(sys.argv[1]))
+        except Exception:
+            sys.exit(3)
+        if d.get("done") is not True:
+            sys.exit(3)
+        if d.get("schema")==2 and all(d.get(k) in (True,False) for k in ("omarchyBackgroundEnabled","owedEnabled","owedActive")):
+            sys.exit(0)
+        if "omarchyBackground" in d or "owed" in d:
+            sys.exit(10)
+        sys.exit(3)\' "$f" 2>/dev/null); rc=$?
+        case "$rc" in
+          0|10) : ;;
+          *) echo "takeover-untrusted-snapshot"; exit 1 ;;
+        esac
       fi
-      # ---- 查询当前状态（查询失败 = unknown，中止且不碰服务） ----
-      plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }
-      ob=false; obknown=false
-      echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { ob=true; obknown=true; }
-      echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled && { ob=false; obknown=true; }
-      se=$(systemctl --user is-enabled owed.service 2>/dev/null)
-      case "$se" in enabled) owen=true ;; disabled) owen=false ;; *) owen=unknown ;; esac
-      sa=$(systemctl --user is-active owed.service 2>/dev/null)
-      case "$sa" in active) owact=true ;; inactive) owact=false ;; *) owact=unknown ;; esac
-      # ---- 记录快照（仅当不存在；已有快照保留原始记录） ----
+      # ---- 记录快照（仅当不存在；v1 遗留记录原样保留，还原时跳过未知字段） ----
       if [ ! -f "$f" ]; then
-        [ "$obknown" = true ] && [ "$owen" != unknown ] && [ "$owact" != unknown ] || { echo "takeover-unknown-state"; exit 1; }
+        plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }
+        ob=false; obknown=false
+        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { ob=true; obknown=true; }
+        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled && { ob=false; obknown=true; }
+        [ "$obknown" = true ] || { echo "takeover-unknown-state"; exit 1; }
+        se=$(systemctl --user is-enabled owed.service 2>/dev/null)
+        case "$se" in enabled) owen=true ;; disabled) owen=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac
+        sa=$(systemctl --user is-active owed.service 2>/dev/null)
+        case "$sa" in active) owact=true ;; inactive) owact=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac
         tmp="$f.tmp"
         printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$tmp" || { echo "takeover-incomplete"; exit 1; }
         mv -f "$tmp" "$f" || { echo "takeover-incomplete"; exit 1; }
       fi
-      # ---- 确保本插件启用（先做，避免其注册表持久化覆盖官方禁用记录） ----
+      # ---- 确保本插件启用（先行，避免注册表持久化覆盖官方禁用记录） ----
       omarchy-shell -q shell setPluginEnabled "xiyeming.backdrop-video" true || true
-      # ---- 停用并禁用 owed 引擎（systemctl 直连，可靠） ----
+      # ---- owed 引擎停用+禁用（轮询等待慢关闭，systemctl 是单元的正规管理途径） ----
       systemctl --user disable --now owed.service 2>/dev/null
       sa=$(systemctl --user is-active owed.service 2>/dev/null)
       for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -241,19 +256,30 @@ Item {
       done
       [ "$sa" = inactive ] || { echo "takeover-incomplete"; exit 1; }
       systemctl --user disable owed.service 2>/dev/null
-      # ---- 官方 shell 插件禁用（IPC + 回读验证 + 复发重压） ----
+      se=$(systemctl --user is-enabled owed.service 2>/dev/null)
+      [ "$se" = disabled ] || { sleep 2; se=$(systemctl --user is-enabled owed.service 2>/dev/null); }
+      [ "$se" = disabled ] || { echo "takeover-incomplete"; exit 1; }
+      # ---- 官方 shell 插件禁用（IPC 守护式配置更新 + 回读验证 + 复发重压） ----
       omarchy-shell -q shell setPluginEnabled omarchy.background false || true
-      sleep 1
-      st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\')
-      [ "$st" = disabled ] || { sleep 2; omarchy-shell -q shell setPluginEnabled omarchy.background false; st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\'); }
-      [ "$st" = disabled ] || { omarchy-shell -q shell setPluginEnabled omarchy.background false; sleep 2; st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\'); }
+      # 轮询等待禁用生效（IPC 偶发延迟；每次未达成都重压一次）
+      st=""
+      for i in 1 2 3 4 5 6 7 8; do
+        sleep 1
+        st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\')
+        [ "$st" = disabled ] && break
+        omarchy-shell -q shell setPluginEnabled omarchy.background false || true
+      done
       [ "$st" = disabled ] || { echo "takeover-incomplete"; exit 1; }
-      # ---- 持久化对账：确保禁用记录在 shell.json（原子写 + 回读验证 + 重试） ----
-      # 若官方原本启用，先延迟重启 shell 清理残留图层，重启完成后再对账，避免竞态
+      # ---- 延迟收尾：重启 shell 清理图层残留；重启后经锁+所有权检查确认禁用仍在 ----
+      # （还原会删除快照 → 延迟任务因所有权检查退出，不会把还原改回接管）
       if [ "$ob" = true ]; then
-        setsid bash -c \'sleep 12; omarchy-shell -q shell setPluginEnabled omarchy.background false 2>/dev/null; sleep 2; python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable || { sleep 3; python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable; }\' >/dev/null 2>&1 &
-      else
-        python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable || { echo "takeover-incomplete"; exit 1; }
+        setsid bash -c \'sleep 12
+        exec 9>"$HOME/.config/omarchy/backdrop/lock"
+        flock -w 60 9 || exit 0
+        [ -f "$HOME/.config/omarchy/backdrop/takeover.json" ] || exit 0
+        omarchy-shell -q shell setPluginEnabled omarchy.background false || true
+        sleep 2
+        omarchy plugin list 2>/dev/null | grep -Eq \'^omarchy\\.background[[:space:]]+disabled\' || omarchy-shell -q shell setPluginEnabled omarchy.background false\' >/dev/null 2>&1 &
       fi
       echo ok']
     onExited: {

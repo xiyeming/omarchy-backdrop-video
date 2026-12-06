@@ -1,48 +1,45 @@
 #!/usr/bin/env python3
-"""Backdrop Video: 对账 shell.json 的 omarchy.background 禁用记录。
+"""Backdrop Video: 通过 Omarchy 配置 API（shell IPC）设置 omarchy.background 的
+启停状态并回读验证。不读写 shell.json（避免覆盖并发变更）。
 
 用法: reconcile-shelljson.py <disable|enable>
-- disable: 确保禁用记录存在（接管后调用）
-- enable:  确保禁用记录移除（还原后调用）
-原子写（tmp + os.replace）+ 回读验证 + 重试；失败退出码 1。
+退出码 0 = 已验证达成目标状态；1 = 未达成（调用方保留恢复快照以便重试）。
 """
-import json
 import os
+import subprocess
 import sys
 import time
 
 state = sys.argv[1] if len(sys.argv) > 1 else "disable"
-p = os.path.expanduser("~/.config/omarchy/shell.json")
+want = "enabled" if state == "enable" else "disabled"
 
-for attempt in range(3):
+
+def current():
+    """从插件注册表读取 omarchy.background 的实时状态；查询失败返回 unknown。"""
     try:
-        with open(p) as fh:
-            d = json.load(fh)
+        out = subprocess.run(["omarchy", "plugin", "list"], capture_output=True,
+                             text=True, timeout=10).stdout
     except Exception:
-        time.sleep(2)
-        continue
-    dp = d.setdefault("disabledPlugins", [])
-    changed = False
-    if state == "disable":
-        if "omarchy.background" not in dp:
-            dp.append("omarchy.background")
-            changed = True
-    else:
-        if "omarchy.background" in dp:
-            dp.remove("omarchy.background")
-            changed = True
-    tmp = p + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(d, fh, indent=2, ensure_ascii=False)
-    os.replace(tmp, p)  # 原子写：中断也不会留下半个 JSON
-    try:
-        with open(p) as fh:
-            d2 = json.load(fh)
-    except Exception:
-        time.sleep(2)
-        continue
-    has = "omarchy.background" in d2.get("disabledPlugins", [])
-    if (state == "disable" and has) or (state == "enable" and not has):
+        return "unknown"
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "omarchy.background":
+            return parts[1]
+    return "unknown"
+
+
+for attempt in range(5):
+    cur = current()
+    if cur == want:
         sys.exit(0)
-    time.sleep(3)
+    if cur == "unknown":
+        time.sleep(2)
+        continue
+    try:
+        subprocess.run(["omarchy-shell", "-q", "shell", "setPluginEnabled",
+                        "omarchy.background", state],
+                       capture_output=True, text=True, timeout=10)
+    except Exception:
+        pass
+    time.sleep(2)
 sys.exit(1)
