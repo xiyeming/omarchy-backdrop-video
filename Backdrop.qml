@@ -208,6 +208,10 @@ Item {
       # 跨进程互斥：与 restore-stock.sh 共享同一把锁，覆盖状态变更/验证/快照全程
       exec 9>"$HOME/.config/omarchy/backdrop/lock"
       flock -w 30 9 || { echo "takeover-locked"; exit 1; }
+      # 既有快照校验：无效则作废重写（防止中断留下的半个 JSON 被重试接受）
+      if [ -f "$f" ]; then
+        python3 -c \'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("done") is True and d.get("schema")==2 else 1)\' "$f" 2>/dev/null || rm -f "$f"
+      fi
       # ---- 查询当前状态（查询失败 = unknown，中止且不碰服务） ----
       plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }
       ob=false; obknown=false
@@ -220,7 +224,9 @@ Item {
       # ---- 记录快照（仅当不存在；已有快照保留原始记录） ----
       if [ ! -f "$f" ]; then
         [ "$obknown" = true ] && [ "$owen" != unknown ] && [ "$owact" != unknown ] || { echo "takeover-unknown-state"; exit 1; }
-        printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"
+        tmp="$f.tmp"
+        printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$tmp" || { echo "takeover-incomplete"; exit 1; }
+        mv -f "$tmp" "$f" || { echo "takeover-incomplete"; exit 1; }
       fi
       # ---- 确保本插件启用（先做，避免其注册表持久化覆盖官方禁用记录） ----
       omarchy-shell -q shell setPluginEnabled "xiyeming.backdrop-video" true || true
@@ -242,12 +248,12 @@ Item {
       [ "$st" = disabled ] || { sleep 2; omarchy-shell -q shell setPluginEnabled omarchy.background false; st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\'); }
       [ "$st" = disabled ] || { omarchy-shell -q shell setPluginEnabled omarchy.background false; sleep 2; st=$(omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\'); }
       [ "$st" = disabled ] || { echo "takeover-incomplete"; exit 1; }
-      # ---- 持久化对账：等 shell 异步回写落盘后，确保禁用记录在 shell.json 中 ----
-      sleep 2
-      python3 -c \'import json,sys,os; p=os.path.expanduser("~/.config/omarchy/shell.json"); d=json.load(open(p)); dp=d.setdefault("disabledPlugins",[]); dp[:] = [x for x in dp if x!="omarchy.background"]; json.dump(d,open(p+".tmp","w"),indent=2,ensure_ascii=False); os.replace(p+".tmp",p)\'
-      # ---- 官方图层残留清理：延迟重启 shell ----
+      # ---- 持久化对账：确保禁用记录在 shell.json（原子写 + 回读验证 + 重试） ----
+      # 若官方原本启用，先延迟重启 shell 清理残留图层，重启完成后再对账，避免竞态
       if [ "$ob" = true ]; then
-        setsid bash -c \'sleep 2; omarchy restart shell\' >/dev/null 2>&1 &
+        setsid bash -c \'sleep 12; omarchy-shell -q shell setPluginEnabled omarchy.background false 2>/dev/null; sleep 2; python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable || { sleep 3; python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable; }\' >/dev/null 2>&1 &
+      else
+        python3 "$HOME/.config/omarchy/plugins/xiyeming.backdrop-video/reconcile-shelljson.py" disable || { echo "takeover-incomplete"; exit 1; }
       fi
       echo ok']
     onExited: {
