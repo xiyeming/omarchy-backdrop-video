@@ -135,6 +135,7 @@ Item {
   property var takeoverState: ({ done: false, omarchyBackground: false, owed: false })
   readonly property bool takeoverDone: takeoverState && takeoverState.done === true
   property bool stockActive: false
+  property bool maintenanceBusy: false
 
   FileView {
     id: takeoverFile
@@ -142,8 +143,17 @@ Item {
     watchChanges: true
     printErrors: false
     onLoaded: {
-      try { root.takeoverState = JSON.parse(takeoverFile.text()) }
-      catch (e) { root.takeoverState = { done: false } }
+      try {
+        var s = JSON.parse(takeoverFile.text())
+        // v1 旧快照（omarchyBackground/owed 合并字段）迁移：
+        // 插件状态是明确的；owed 的 enabled/active 在 v1 不可区分，标记 unknown
+        if (s && s.done === true && s.schema === undefined && s.omarchyBackgroundEnabled === undefined && s.omarchyBackground !== undefined) {
+          s.omarchyBackgroundEnabled = s.omarchyBackground
+          s.owedEnabled = null
+          s.owedActive = null
+        }
+        root.takeoverState = s
+      } catch (e) { root.takeoverState = { done: false } }
     }
     onLoadFailed: root.takeoverState = { done: false }
     onFileChanged: reload()
@@ -164,10 +174,14 @@ Item {
   }
 
   function takeoverStock() {
+    if (maintenanceBusy) return
+    maintenanceBusy = true
     takeoverRunner.running = true
   }
 
   function restoreStock() {
+    if (maintenanceBusy) return
+    maintenanceBusy = true
     restoreRunner.running = true
   }
 
@@ -182,15 +196,21 @@ Item {
   Process {
     id: takeoverRunner
     // 只在快照不存在时记录原始状态；已有快照时保留原始记录，仅再次停用
-    command: ["bash", "-c", 'set -e\n      f="$HOME/.config/omarchy/backdrop/takeover.json"\n      mkdir -p "$HOME/.config/omarchy/backdrop"\n      if [ ! -f "$f" ]; then\n        ob=false; owen=false; owact=false\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && ob=true\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled && owen=true\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active && owact=true\n        printf \'{"done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"\n      fi\n      omarchy-shell -q shell setPluginEnabled omarchy.background false\n      systemctl --user disable --now owed.service 2>/dev/null\n      echo ok']
-    onExited: root.refreshStockState()
+    command: ["bash", "-c", 'set -e\n      f="$HOME/.config/omarchy/backdrop/takeover.json"\n      mkdir -p "$HOME/.config/omarchy/backdrop"\n      if [ ! -f "$f" ]; then\n        # 逐项查询；任何查询失败记为 unknown，中止且不碰服务\n        plist=$(omarchy plugin list 2>/dev/null) ; [ -n "$plist" ] || { echo "takeover-unknown-state"; exit 1; }\n        ob=false; obknown=false\n        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { ob=true; obknown=true; }\n        echo "$plist" | awk \'$1=="omarchy.background" {print $2}\' | grep -qx disabled && { ob=false; obknown=true; }\n        [ "$obknown" = true ] || { echo "takeover-unknown-state"; exit 1; }\n        owen=false\n        se=$(systemctl --user is-enabled owed.service 2>/dev/null)\n        case "$se" in enabled) owen=true ;; disabled) owen=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac\n        owact=false\n        sa=$(systemctl --user is-active owed.service 2>/dev/null)\n        case "$sa" in active) owact=true ;; inactive) owact=false ;; *) echo "takeover-unknown-state"; exit 1 ;; esac\n        printf \'{"schema": 2, "done": true, "takenAt": %s, "omarchyBackgroundEnabled": %s, "owedEnabled": %s, "owedActive": %s}\n\' "$(date +%s)" "$ob" "$owen" "$owact" > "$f"\n      fi\n      disable_plugin() {\n        omarchy-shell -q shell setPluginEnabled omarchy.background false\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background false; }\n        return 0\n      }\n      disable_plugin\n      systemctl --user disable --now owed.service 2>/dev/null\n      echo ok']
+    onExited: {
+      maintenanceBusy = false
+      refreshStockState()
+    }
   }
 
   Process {
     id: restoreRunner
     // 三个状态独立还原；全部验证通过才删除快照，失败则保留以便重试
-    command: ["bash", "-c", 'f="$HOME/.config/omarchy/backdrop/takeover.json"\n      [ -f "$f" ] || exit 0\n      fail=0\n      if grep -q \'"omarchyBackgroundEnabled": *true\' "$f"; then\n        omarchy-shell -q shell setPluginEnabled omarchy.background true || fail=1\n      else\n        omarchy-shell -q shell setPluginEnabled omarchy.background false || fail=1\n      fi\n      if grep -q \'"owedEnabled": *true\' "$f"; then\n        systemctl --user enable owed.service || fail=1\n      else\n        systemctl --user disable owed.service || fail=1\n      fi\n      if grep -q \'"owedActive": *true\' "$f"; then\n        systemctl --user start owed.service || fail=1\n      else\n        systemctl --user stop owed.service || fail=1\n      fi\n      vf=0\n      if grep -q \'"omarchyBackgroundEnabled": *true\' "$f"; then\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 || vf=1\n      else\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && vf=1\n      fi\n      if grep -q \'"owedEnabled": *true\' "$f"; then\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled || vf=1\n      else\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled && vf=1\n      fi\n      if grep -q \'"owedActive": *true\' "$f"; then\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active || vf=1\n      else\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active && vf=1\n      fi\n      if [ "$vf" = 0 ]; then rm -f "$f"; echo ok; else echo "restore-incomplete"; exit 1; fi']
-    onExited: root.refreshStockState()
+    command: ["bash", "-c", 'f="$HOME/.config/omarchy/backdrop/takeover.json"\n      [ -f "$f" ] || exit 0\n      fail=0; unknown=0\n      ob=$(grep -o \'"omarchyBackgroundEnabled": *true\' "$f" | head -1); [ -n "$ob" ] && ob=true || { grep -q \'"omarchyBackgroundEnabled": *false\' "$f" && ob=false || ob=unknown; }\n      owen=$(grep -o \'"owedEnabled": *true\' "$f" | head -1); [ -n "$owen" ] && owen=true || { grep -q \'"owedEnabled": *false\' "$f" && owen=false || owen=unknown; }\n      owact=$(grep -o \'"owedActive": *true\' "$f" | head -1); [ -n "$owact" ] && owact=true || { grep -q \'"owedActive": *false\' "$f" && owact=false || owact=unknown; }\n      if [ "$ob" = true ]; then\n        omarchy-shell -q shell setPluginEnabled omarchy.background true\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled || { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background true; }\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 || fail=1\n      elif [ "$ob" = false ]; then\n        omarchy-shell -q shell setPluginEnabled omarchy.background false\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" {print $2}\' | grep -qx enabled && { sleep 1; omarchy-shell -q shell setPluginEnabled omarchy.background false; }\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      if [ "$owen" = true ]; then\n        systemctl --user enable owed.service || fail=1\n      elif [ "$owen" = false ]; then\n        systemctl --user disable owed.service || fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      if [ "$owact" = true ]; then\n        systemctl --user start owed.service || fail=1\n      elif [ "$owact" = false ]; then\n        systemctl --user stop owed.service || fail=1\n      else\n        unknown=$((unknown+1))\n      fi\n      vf=0\n      if [ "$ob" = true ]; then\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 || vf=1\n      elif [ "$ob" = false ]; then\n        omarchy plugin list 2>/dev/null | awk \'$1=="omarchy.background" && $2=="enabled" {print 1}\' | grep -q 1 && vf=1\n      fi\n      if [ "$owen" = true ]; then\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled || vf=1\n      elif [ "$owen" = false ]; then\n        systemctl --user is-enabled owed.service 2>/dev/null | grep -qx enabled && vf=1\n      fi\n      if [ "$owact" = true ]; then\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active || vf=1\n      elif [ "$owact" = false ]; then\n        systemctl --user is-active owed.service 2>/dev/null | grep -qx active && vf=1\n      fi\n      if [ "$fail" != 0 ] || [ "$vf" != 0 ]; then echo "restore-incomplete"; exit 1; fi\n      if [ "$unknown" != 0 ]; then echo "restore-partial-unknown"; exit 0; fi\n      rm -f "$f"; echo ok']
+    onExited: {
+      maintenanceBusy = false
+      refreshStockState()
+    }
   }
 
   FileView {

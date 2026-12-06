@@ -163,14 +163,17 @@ BarWidget {
               width: parent.width
               label: "Take Over Stock Backgrounds"
               fontFamily: root.bar.fontFamily
+              available: root.backdropService && !root.backdropService.maintenanceBusy
               onActivated: if (root.backdropService) root.backdropService.takeoverStock()
             }
 
             ActionButton {
               visible: root.backdropService && root.backdropService.takeoverDone
               width: parent.width
-              label: "Restore Stock Backgrounds"
+              label: root.backdropService && root.backdropService.maintenanceBusy
+                ? "Working..." : "Restore Stock Backgrounds"
               fontFamily: root.bar.fontFamily
+              available: root.backdropService && !root.backdropService.maintenanceBusy
               onActivated: if (root.backdropService) root.backdropService.restoreStock()
             }
           }
